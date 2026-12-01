@@ -835,6 +835,7 @@ select.month{width:auto; padding:9px 12px; font-size:15px}
       <div class="sec-title">งานที่รอใส่ค่าเที่ยว</div>
       <p class="hint" style="margin:0 0 12px">คนขับปิดงานแล้วแต่ยังไม่มีราคา — ใส่ค่าเที่ยวแล้วกดยืนยัน ระบบจะจำเป็นราคามาตรฐานของงานนั้นไว้ใช้ครั้งหน้า</p>
       <div id="pendBanner"></div>
+      <div id="fixBanner"></div>
       <div id="waitList"></div>
     </section>
 
@@ -3014,7 +3015,7 @@ function enterApp(){
   $("appView").classList.remove("hidden");
   $("meName").textContent=me.name;
   $("meAvatar").textContent=initials(me.name);
-  go(isOwner(me) ? (waiting().length?"wait":"today") : (isAdmin(me) ? "today" : "home"));
+  go(isOwner(me) ? ((waiting().length||fixOpenList().length)?"wait":"today") : (isAdmin(me) ? "today" : "home"));
 }
 function buildTabs(){
   var el=$("tabs"); el.innerHTML="";
@@ -3025,6 +3026,8 @@ function buildTabs(){
     if(t[0]==="wait"){
       var n=waiting().length;
       if(n){ var s=document.createElement("span"); s.className="badge"; s.textContent=n; b.appendChild(s); }
+      var nf=isOwner(me)?fixOpenList().length:0;
+      if(nf){ var sf=document.createElement("span"); sf.className="badge"; sf.style.background="var(--warn)"; sf.title="คำขอแก้พิกัดรออนุมัติ"; sf.textContent="📍"+nf; b.appendChild(sf); }
     }
     if(t[0]==="jobs" && isStaff(me)){
       var ns=suspectCount();
@@ -4159,11 +4162,20 @@ function jobList(host,list,showEmp){
       };
     }
     var fp=fixPending(j);
-    if(fp){
+    if(fp && canDecideFix(fp)){
+      var fdb=document.createElement("button");
+      fdb.className="btn sm suspfix"; fdb.textContent="📍 อนุมัติแก้พิกัด";
+      side.appendChild(fdb);
+      fdb.onclick=function(){
+        if(!pan.classList.contains("hidden") && pan.dataset.k==="fixdec"){ panShut(); return; }
+        pan.classList.remove("hidden"); pan.dataset.k="fixdec";
+        pan.innerHTML=""; pan.appendChild(fixDecideBox(j, fp));
+      };
+    } else if(fp){
       var fpm=document.createElement("div"); fpm.className="hint";
       fpm.style.cssText="text-align:right; max-width:190px";
       fpm.textContent="⏳ รออนุมัติแก้พิกัด";
-      fpm.title="ขอแก้พิกัด"+(fp.which==="start"?"ต้นทาง":"ปลายทาง")+"แล้ว รอเจ้าของกดอนุมัติใน Telegram";
+      fpm.title="ขอแก้พิกัด"+(fp.which==="start"?"ต้นทาง":"ปลายทาง")+"แล้ว รอเจ้าของกดอนุมัติ (ในแอปหรือใน Telegram)";
       side.appendChild(fpm);
     } else if(canReqFix(j)){
       var fb=document.createElement("button");
@@ -4265,6 +4277,92 @@ function canReqFix(j){
   return j.emp===me.id;
 }
 function fixPending(j){ return (DB.fixOpen && DB.fixOpen[j.id]) || null; }
+
+/* =============== อนุมัติ "ขอแก้พิกัด" ในแอป (v45 · 1 ธ.ค. 2569 — เจ้าของสั่ง) ===============
+   Why: เดิมต้องไปกด ✅/❌ ใน Telegram อย่างเดียว เจ้าของบอกว่าบางทีไม่ถนัด
+   ฐานข้อมูล public.fix_decide_app ใช้ตรรกะเดียวกับปุ่มใน Telegram (คิดระยะรวมจุดแวะ · edit_log จดชื่อเจ้าของ)
+   แล้วแก้การ์ดในกลุ่มให้ปุ่มหายเอง · ปุ่มใน Telegram ยังใช้ได้เหมือนเดิม ใครกดก่อนก็ได้ อีกฝั่งจะขึ้น "ตัดสินไปแล้ว"
+   เฉพาะเจ้าของ (แอดมินขอได้ แต่อนุมัติไม่ได้ — กติกาเดิม) */
+function canDecideFix(fp){ return !!(me && isOwner(me) && fp && fp.id!=null); }
+function fixOpenList(){
+  var o=DB.fixOpen||{}, L=[];
+  for(var k in o) if(o[k] && o[k].id!=null) L.push(o[k]);
+  return L.sort(function(a,b){ return (a.created||"")<(b.created||"")?-1:1; });
+}
+function fixReqLabel(fp){
+  if(fp.which==="start") return "ต้นทาง";
+  if(fp.which==="end") return "ปลายทาง";
+  return "จุดแวะ";
+}
+function fixDecideBox(j, fp){
+  var box=document.createElement("div");
+  box.className="fixdec";
+  box.style.cssText="border:1px solid var(--warn); background:var(--warn-soft); border-radius:12px; padding:10px 12px; margin:6px 0";
+  var oldP=(fp.old_lat!=null&&fp.old_lng!=null)?{lat:+fp.old_lat,lng:+fp.old_lng}:null;
+  var newP=(fp.lat!=null&&fp.lng!=null)?{lat:+fp.lat,lng:+fp.lng}:null;
+  function q(p){ return "https://www.google.com/maps/search/?api=1&query="+p.lat+","+p.lng; }
+  var who=fp.by_emp ? emp(fp.by_emp).name : "";
+  var km=(fp.old_km!=null||fp.new_km!=null) ?
+    '<div class="num">ระยะทาง '+(fp.old_km!=null?kmTxt(+fp.old_km):"–")+' → <b>'+(fp.new_km!=null?kmTxt(+fp.new_km):"–")+'</b> กม.'+
+    (fp.which==="stop"||(j&&stopsOf(j).length)?' <span class="hint">(รวมจุดแวะ)</span>':'')+'</div>' : '';
+  box.innerHTML=
+    '<div style="font-weight:600">📍 '+esc(who||"มีคน")+' ขอแก้'+fixReqLabel(fp)+'</div>'+
+    '<div class="hint" style="margin:4px 0">'+
+      (oldP?'เดิม: '+esc(placeLabel(oldP)||(oldP.lat.toFixed(4)+", "+oldP.lng.toFixed(4)))+' <a class="geo" target="_blank" rel="noopener" href="'+q(oldP)+'">ดูแผนที่</a><br>':'')+
+      (newP?'ใหม่: <b>'+esc(fp.place||placeLabel(newP)||(newP.lat.toFixed(4)+", "+newP.lng.toFixed(4)))+'</b> <a class="geo" target="_blank" rel="noopener" href="'+q(newP)+'">ดูแผนที่</a>':'')+
+    '</div>'+ km +
+    (fp.note?'<div class="hint">หมายเหตุ: '+esc(fp.note)+'</div>':'');
+  if(!canDecideFix(fp)){
+    var h=document.createElement("div"); h.className="hint"; h.textContent="⏳ รอเจ้าของอนุมัติ (ในแอปหรือใน Telegram)";
+    box.appendChild(h); return box;
+  }
+  var row=document.createElement("div"); row.className="row"; row.style.cssText="gap:8px; margin-top:8px";
+  var ok=document.createElement("button"); ok.className="btn primary sm"; ok.textContent="✅ อนุมัติ";
+  var no=document.createElement("button"); no.className="btn ghost sm"; no.textContent="❌ ไม่อนุมัติ";
+  row.appendChild(ok); row.appendChild(no); box.appendChild(row);
+  function send(yes){
+    ok.disabled=true; no.disabled=true;
+    (yes?ok:no).textContent="กำลังส่ง…";
+    rest("rpc/fix_decide_app",{method:"POST", body:{ p_id:fp.id, p_ok:yes }})
+      .then(function(r){
+        toast((r&&r.msg)||"ส่งไม่สำเร็จ");
+        if(!r || r.act==="err"){ ok.disabled=false; no.disabled=false; ok.textContent="✅ อนุมัติ"; no.textContent="❌ ไม่อนุมัติ"; return; }
+        if(DB.fixOpen) delete DB.fixOpen[fp.job_id];
+        if(r.act==="ok"){ fixMarkSet(fp.job_id, true); return bootstrap().then(function(){ buildTabs(); render(); fixMarkFocus(); }); }
+        buildTabs(); render();
+      })
+      .catch(function(e){
+        toast("ส่งไม่สำเร็จ "+((e&&e.message)||""));
+        ok.disabled=false; no.disabled=false; ok.textContent="✅ อนุมัติ"; no.textContent="❌ ไม่อนุมัติ";
+      });
+  }
+  ok.onclick=function(){ send(true); };
+  armBtn(no, "แตะอีกครั้งเพื่อไม่อนุมัติ", function(){ send(false); });
+  return box;
+}
+/* แบนเนอร์บนแท็บ "รอใส่ราคา" — คำขอของงานที่ไม่ได้อยู่ในคิวรอใส่ราคา (ใส่ราคาไปแล้ว)
+   งานที่ยังรอใส่ราคา กล่องอนุมัติอยู่ในการ์ดของงานนั้นเลย จะได้ไม่ขึ้นซ้ำสองที่ */
+function renderFixBanner(){
+  var host=$("fixBanner"); if(!host) return;
+  host.innerHTML="";
+  if(!isOwner(me)) return;
+  var inWait={}; waiting().forEach(function(j){ inWait[j.id]=1; });
+  var L=fixOpenList().filter(function(fp){ return !inWait[fp.job_id]; });
+  if(!L.length) return;
+  var c=document.createElement("div"); c.className="card pad stack"; c.style.marginBottom="14px";
+  c.innerHTML='<b style="font-size:17px">📍 คำขอแก้พิกัด รออนุมัติ '+L.length+' ใบ</b>'+
+    '<div class="hint" style="margin:0 0 4px">งานพวกนี้ใส่ราคาไปแล้ว · กดอนุมัติแล้วระบบแก้พิกัดกับระยะทางให้เอง</div>';
+  L.forEach(function(fp){
+    var j=find(DB.job, fp.job_id);
+    var t=document.createElement("div"); t.style.cssText="margin-top:8px";
+    t.setAttribute("data-job", fp.job_id);
+    t.innerHTML='<div class="jt" style="font-size:15px">'+(j?esc(jobTitle(j)):"งานที่ไม่ได้โหลดมาในเครื่อง")+'</div>'+
+      (j?'<div class="meta"><span>'+esc(emp(j.emp).name)+'</span>'+plateChip(j)+'<span class="num">'+fmtDate(j.date)+'</span></div>':'');
+    t.appendChild(fixDecideBox(j, fp));
+    c.appendChild(t);
+  });
+  host.appendChild(c);
+}
 
 /* =============== สมุดสถานที่ (v27 · 16 ก.ย. 2569 — เจ้าของสั่ง) ===============
    Why: รายการ "จุดที่เคยไป" เดิมเอาชื่องานมาเป็นชื่อจุด ("ส่งทราย ระยะทาง 60 กม (จุดที่ 2)")
@@ -5886,18 +5984,30 @@ function rvRound(label){
   for(var i=0;i<R.length;i++) if(R[i].label===L) return R[i];
   return null;
 }
+/* เพดานงานส่งบล็อก (1 ธ.ค. 2569 — เจ้าของสั่ง: "งานส่งบล็อก ไม่อยากจ่ายเพิ่มแล้ว เพราะกำไรน้อยมาก")
+   งานส่งสินค้าที่สินค้าหรือชื่องานเป็นบล็อก เรตใหม่ไม่เกิน 500 แม้ขาไปจะเกิน 120 กม.
+   งานอื่นที่ไกลเกิน 120 กม. ยังได้ 600/700 ตามตารางเดิม · งานรับหินฝุ่นอัดบล็อกเป็น "รับสินค้า" จึงไม่โดน */
+var RV_BLOCK_MAX=500;
+function rvIsBlock(j){ return !!j && j.type==="ส่งสินค้า" && /บล[็๊]?อ[คก]/.test((j.mat||"")+" "+(j.label||"")); }
+function rvBandFor(j, km){
+  var b=rvBand(km);
+  if(b && rvIsBlock(j) && b.price>RV_BLOCK_MAX) b={from:b.from, to:b.to, price:RV_BLOCK_MAX, cap:true};
+  return b;
+}
 function kmTxt(n){ return (Math.round(n*10)/10).toFixed(1); }
 function bandTxt(b){ return (b.from>0 ? (Math.floor(b.from)+1) : 0)+"–"+b.to+" กม."; }
 /* คืนสิ่งที่ระบบเสนอให้งานใบนี้ (ไม่แตะงาน)
    kind: round = คิดเป็นรอบ · band = ตามระยะ · noplace = จุดไม่ตรงสถานที่ · far = ไกลเกินตาราง · nokm = ไม่มีระยะ · off = ไม่ใช้เรตใหม่ */
 function rvSuggest(j, label){
-  if(!rvOn(j) || isCompanyJob(j) || j.flatTrip) return {kind:"off"};
+  /* วันที่ลงงานทั่วไปด้วย = ค่าเที่ยวเหมา 50 ถูกแล้ว ไม่ใช้เรตใหม่ (25 พ.ย. 2569 — เจ้าของยืนยัน)
+     Why: ช่อง flat_trip ของงานบางใบยัง false ทั้งที่วันนั้นมีงานทั่วไป ต้องเช็กจากวันจริง */
+  if(!rvOn(j) || isCompanyJob(j) || j.flatTrip || hasGeneralDay(j.emp, j.date)) return {kind:"off"};
   var rr=rvRound(label!=null ? label : j.label);
   if(rr) return {kind:"round", rate:rr.price, label:rr.label};
   if(!RV2_TYPES[j.type]) return {kind:"off"};
   var leg=rvLeg(j);
   if(!leg) return {kind:"nokm"};
-  var b=rvBand(leg.km);
+  var b=rvBandFor(j, leg.km);
   var ps=placeOf(j.start), pe=placeOf(j.end);
   if((DB.places||[]).length && (!ps || !pe))
     return {kind:"noplace", leg:leg, band:b, ps:ps, pe:pe};
@@ -5908,10 +6018,10 @@ function rvSuggest(j, label){
    งานคิดเป็นรอบ: ย้อนหลังไม่รู้จำนวนรอบ → ถือว่าราคาเดิม = รอบ × ราคาต่อรอบเดิมอยู่แล้ว ใช้ยอดเดิม */
 function rvSimPay(j){
   var cur=payOf(j);
-  if(isCompanyJob(j) || j.flatTrip || !RV2_TYPES[j.type] || rvRound(j.label)) return cur;
+  if(isCompanyJob(j) || j.flatTrip || hasGeneralDay(j.emp, j.date) || !RV2_TYPES[j.type] || rvRound(j.label)) return cur;
   if(j.payMode && j.payMode!=="เที่ยว") return cur;
   var leg=rvLeg(j); if(!leg) return cur;
-  var b=rvBand(leg.km); if(!b) return cur;
+  var b=rvBandFor(j, leg.km); if(!b) return cur;
   return cur - payBase(j) + b.price;
 }
 
@@ -6004,7 +6114,31 @@ function rvPaintCmp(m){
   host.className="card pad";
   host.innerHTML='<div style="font-weight:600">เทียบเรตเดิม – เรตใหม่ · '+fmtMonth(m)+' <span class="pill t4">ทดลองคู่กัน</span></div>'+
     '<p class="hint" style="margin:4px 0 8px">ช่องซ้าย = ยอดตามราคาที่ยืนยันจริง (ใช้จ่ายเงิน) · ช่องขวา = ถ้าทุกใบใช้เรตใหม่ · เห็นเฉพาะเจ้าของ</p>'+
-    '<div class="tablewrap"><table>'+rvCmpHtml(m)+'</table></div><p class="hint" style="margin:6px 0 0">'+RV_SIMNOTE+'</p>';
+    '<div class="tablewrap"><table>'+rvCmpHtml(m)+'</table></div><p class="hint" style="margin:6px 0 0">'+RV_SIMNOTE+'</p>'+
+    rvMoreHtml(m);
+}
+/* รายการงานที่เรตใหม่ให้มากกว่าราคาที่ใส่จริง (25 พ.ย. 2569 — เจ้าของขอ) แยกตามคนขับ เรียงวันที่ */
+function rvMoreHtml(m){
+  var L=DB.job.filter(function(j){ return ym(j.date)===m && j.status==="done" && j.priced && rvSimPay(j)>payOf(j); });
+  if(!L.length) return '<p class="hint" style="margin:8px 0 0">ไม่มีงานที่เรตใหม่ให้มากกว่า</p>';
+  var by={}, tot=0;
+  L.forEach(function(j){ (by[j.emp]=by[j.emp]||[]).push(j); tot+=rvSimPay(j)-payOf(j); });
+  var h='<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">📈 งานที่เรตใหม่ให้มากกว่า '+L.length+' ใบ (+'+baht(tot)+')</summary>';
+  Object.keys(by).map(function(id){ return {e:emp(id), L:by[id]}; })
+    .sort(function(a,b){ return ((a.e&&a.e.name)||"").localeCompare((b.e&&b.e.name)||"","th"); })
+    .forEach(function(g){
+      var sub=0; g.L.forEach(function(j){ sub+=rvSimPay(j)-payOf(j); });
+      h+='<div style="margin:10px 0 4px;font-weight:600">'+esc(g.e?g.e.name:"?")+' · '+g.L.length+' ใบ (+'+baht(sub)+')</div>';
+      g.L.sort(function(a,b){ return a.date<b.date?-1:a.date>b.date?1:0; }).forEach(function(j){
+        var o=payOf(j), n=rvSimPay(j), leg=rvLeg(j), b=leg&&rvBandFor(j, leg.km);
+        h+='<div style="padding:6px 0;border-top:1px solid var(--line);font-size:14px">'+
+           '<div>'+fmtDate(j.date)+' · '+esc(jobTitle(j))+'</div>'+
+           '<div class="hint" style="display:flex;justify-content:space-between;gap:8px">'+
+           '<span>'+(leg?(leg.est?"~":"")+kmTxt(leg.km)+' กม.':'')+(b?' · ขั้น '+bandTxt(b)+(b.cap?' (เพดานบล็อก)':''):'')+'</span>'+
+           '<span class="num">'+baht(o)+' → <b>'+baht(n)+'</b> (+'+baht(n-o)+')</span></div></div>';
+      });
+    });
+  return h+'</details>';
 }
 /* ช่วงค่าแรงของคนนี้ในเดือน m — เดือนที่จบแล้วและคนนั้นเริ่มงานกลางเดือน = คิดตามสัดส่วนวันเหมือนเบี้ยเลี้ยง
    เดือนที่ยังไม่จบ = ใช้ช่วงเต็ม (allowDays ของเดือนนี้คือ "วันที่ผ่านไป" ถ้าเอามาหารจะเตือนเกินเพดานมั่ว) */
@@ -6131,6 +6265,7 @@ function rvPaintMonth(m, drivers, list){
 
 function renderWait(){
   renderPendBanner();
+  renderFixBanner();
   var list=sorted(waiting());
   var host=$("waitList"); host.innerHTML="";
   if(!list.length){ host.innerHTML='<div class="card pad hint">ไม่มีงานค้าง — ทุกงานมีค่าเที่ยวครบแล้ว</div>'; return; }
@@ -6158,7 +6293,8 @@ function renderWait(){
       var fbar=document.createElement("div"); fbar.className="row";
       var fbtn=document.createElement("button"); fbtn.className="btn sm ghost";
       var fpd=fixPending(j);
-      if(fpd){ fbtn.disabled=true; fbtn.textContent="⏳ ขอแก้พิกัดแล้ว รออนุมัติ"; }
+      if(fpd && canDecideFix(fpd)){ c.appendChild(fixDecideBox(j, fpd)); fbtn=null; }
+      else if(fpd){ fbtn.disabled=true; fbtn.textContent="⏳ ขอแก้พิกัดแล้ว รออนุมัติ"; }
       else {
         fbtn.textContent="📍 "+(isOwner(me)?"แก้พิกัด":"ขอแก้พิกัด");
         if(isSus) fbtn.className+=" suspfix";
@@ -6167,7 +6303,7 @@ function renderWait(){
           fpan.classList.remove("hidden"); buildFixReq(j, fpan);
         };
       }
-      fbar.appendChild(fbtn); c.appendChild(fbar); c.appendChild(fpan);
+      if(fbtn){ fbar.appendChild(fbtn); c.appendChild(fbar); c.appendChild(fpan); }
     }
     if(canSwapPhoto(j)){
       var spn=document.createElement("div"); spn.className="jobedit hidden";
