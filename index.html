@@ -865,6 +865,10 @@ select.month{width:auto; padding:9px 12px; font-size:15px}
         <label class="f" style="flex:1; min-width:140px">ประเภท<select id="flType"></select></label>
         <label class="f" style="flex:1; min-width:140px">เดือน<select id="flMonth"></select></label>
       </div>
+      <div id="missWrap" class="hidden" style="margin-top:12px">
+        <button class="btn" id="missOpenBtn" type="button">+ เพิ่มงานตกหล่น</button>
+        <div class="card pad hidden" id="missBox" style="margin-top:10px"></div>
+      </div>
       <div class="card" id="allJobs" style="margin-top:12px"></div>
     </section>
 
@@ -2561,7 +2565,8 @@ function isCompanyJob(j){ return !!j && j.type!=="ทั่วไป" && isCompa
    ต้องใช้ตัวเดียวกันทั้ง 4 จุด: renderMonth · renderMine · renderMyYear · slipSheet
    (เคยพลาดมาแล้วตอนกติกา "ไม่มีงาน = ไม่คิดเบี้ยเลี้ยง" ทำถูกอยู่จุดเดียว) */
 function workedMonth(empId,m){
-  return DB.job.some(function(j){ return j.emp===empId && ym(j.date)===m && !isCompanyJob(j); });
+  /* v46: งานตกหล่นอย่างเดียวไม่เปิดสิทธิ์เบี้ยเลี้ยงเดือนที่ลงจ่าย (ต้องตรงกับ tha_driver_earnings agg.worked) */
+  return DB.job.some(function(j){ return j.emp===empId && ym(j.date)===m && !isCompanyJob(j) && j.src!=="ตกหล่น"; });
 }
 function isDriver(e){ return !!e && e.role==="driver"; }
 /* บทบาทมี 3 ระดับ: เจ้าของ · แอดมิน (ออฟฟิศ) · คนขับ
@@ -2763,7 +2768,7 @@ function jobTitle(j){
 /* หมายเหตุใต้ชื่องาน (27 ต.ค. 2569 — เจ้าของขอ)
    Why: ชื่องานซ้ำกันแต่ราคา/พิกัดไม่เท่ากัน ทวนยอดค่าเที่ยวแล้วแยกไม่ออกว่าใบไหนเป็นงานอะไร */
 function noteLine(j){
-  return j.note ? '<div class="jnote">📝 '+esc(j.note)+'</div>' : '';
+  return missBadge(j) + (j.note ? '<div class="jnote">📝 '+esc(j.note)+'</div>' : '');
 }
 function haversine(a,b){
   if(!a||!b||a.lat==null||b.lat==null) return null;
@@ -3966,7 +3971,7 @@ function genDayUsed(empId, date, exceptId){
   });
 }
 function sumPay(list){ var s=0; list.forEach(function(j){ s+=payOf(j); }); return s; }
-function uniqDays(list){ var s={}; list.forEach(function(p){ s[p.date]=1; }); return Object.keys(s).length; }
+function uniqDays(list){ var s={}; list.forEach(function(p){ if(p.src!=="ตกหล่น") s[p.date]=1; }); return Object.keys(s).length; }   /* v46: งานตกหล่นไม่ใช่วันออกงาน */
 function tile(k,v,s,hero){
   return '<div class="tile'+(hero?" hero":"")+'"><div class="k">'+k+'</div><div class="v">'+v+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>';
 }
@@ -5757,7 +5762,8 @@ function absLastDay(m){
 }
 function isHoliday(date){ return (DB.marks||[]).some(function(x){ return x.kind==="holiday" && x.d===date; }); }
 function isWorkMark(empId,date){ return (DB.marks||[]).some(function(x){ return x.kind==="work" && x.emp===empId && x.d===date; }); }
-function hasJobOn(empId,date){ return DB.job.some(function(j){ return j.emp===empId && j.date===date; }); }
+/* v46: งานตกหล่น (src="ตกหล่น") ลงวันที่จ่าย ไม่ใช่วันทำงานจริง → ไม่นับเป็นวันมาทำงาน (ต้องตรงกับ tha_driver_earnings) */
+function hasJobOn(empId,date){ return DB.job.some(function(j){ return j.emp===empId && j.date===date && j.src!=="ตกหล่น"; }); }
 /* วันที่ไม่มีงานลงของคนนี้ในเดือน m → [{d:เลขวัน, date, work:true=เจ้าของแตะว่ามาทำงาน}] (ไม่รวมวันหยุดบริษัท · ไม่รวมวันก่อนวันเริ่มงาน v39) */
 function noJobDays(empId,m){
   var out=[], last=absLastDay(m);
@@ -6527,6 +6533,7 @@ function renderDay(){
   jobList($("dayJobs"), sorted(all), true);
 }
 function renderJobs(){
+  missInit();
   fillSelect($("flEmp"), [{id:"",name:"ทุกคน"}].concat(DB.emp.filter(isDriver)), function(e){return e.id;}, function(e){return e.name;}, true);
   fillSelect($("flTruck"), [{id:"",plate:"ทุกคัน",size:""}].concat(DB.truck), function(t){return t.id;}, function(t){return t.size?t.plate+" · "+t.size:t.plate;}, true);
   fillSelect($("flType"), [""].concat(TYPES), function(t){return t;}, function(t){return t?TYPE_LABEL[t]:"ทุกประเภท";}, true);
@@ -6549,6 +6556,196 @@ function renderJobs(){
   jobList($("allJobs"), sorted(DB.job.filter(function(j){
     return pass(j) && (!SUSP_ONLY || S[j.id]);
   })), true);
+}
+/* =============== เพิ่มงานตกหล่น (หลังบ้าน · เจ้าของเท่านั้น) — v46 · 3 ธ.ค. 2569 ===============
+   [stated 3 ธ.ค. 2569 เจ้าของ: "85-1056 ที่บิลตกหล่นไป เพิ่มรูปหลังบ้านให้หน่อยนะ และจ่ายค่าเที่ยว 50%
+    เพราะตกหล่นเนื่องจากปิดงวดเงินเดือนไปแล้ว ให้เป็นกฎเลย"]
+   กฎถาวร:
+     - วันที่งานจริงอยู่ "เดือนก่อนเดือนนี้" = งวดนั้นปิดยอดจ่ายไปแล้ว → ค่าเที่ยว 50% ของราคาปกติ
+       ลงวันที่งาน (job_date) = วันนี้ เพื่อให้นับเข้างวดที่ยังเปิด · ไม่แตะยอดเดือนที่ปิดแล้วเลย
+       src = "ตกหล่น" · src_ref = "วันจริง|ราคาปกติ|เปอร์เซ็นต์|สุ่ม" (src/src_ref คนขับแก้ไม่ได้ — jobs_guard_money)
+     - วันที่งานจริงอยู่เดือนนี้ (งวดยังเปิด) = จ่ายเต็ม ลงวันที่จริง · src = "เพิ่มหลังบ้าน"
+   Why งานตกหล่นไม่นับเป็น "วันมาทำงาน": job_date เป็นวันที่ลงจ่าย ไม่ใช่วันที่ทำงานจริง
+     ถ้านับ วันลาเดือนนี้จะหายไป 1 วันทั้งที่วันนั้นอาจไม่ได้มาทำงาน → hasJobOn() และ tha_driver_earnings
+     (rungchai_v46_missed_job.sql) ตัด src="ตกหล่น" ออกจากการนับวันเหมือนกัน
+   Why ห้ามประเภท "ทั่วไป": งานทั่วไปมีกติการาคารายวัน (300/วัน · เหมา 50) ผูกกับ job_date
+     ใส่งานทั่วไปลงวันนี้จะไปเปลี่ยนราคางานจริงของวันนี้ของคนขับ
+   ส่งขึ้นคลาวด์ทางเดียวกับการนำเข้าจากท่าทราย (DB.job.push + save) → สิทธิ์เจ้าของ · edit_log บันทึกว่าใครเพิ่มเมื่อไหร่ */
+var MISS_TYPES=["ส่งสินค้า","รับสินค้า","อื่นๆ"];
+var MISS_MAX_DAYS=180;
+var MISS={shots:[]};
+function missInfo(j){
+  if(!j || j.src!=="ตกหล่น") return null;
+  var p=String(j.srcRef||"").split("|");
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(p[0]||"")) return null;
+  return {real:p[0], base:num(p[1],0), pct:num(p[2],50)};
+}
+function missText(j){
+  var x=missInfo(j); if(!x) return "";
+  return "ตกหล่นจาก "+fmtDate(x.real)+" · จ่าย "+x.pct+"% (ปกติ "+baht(x.base)+")";
+}
+/* ป้ายบนงาน — ไม่ซ้ำถ้าหมายเหตุมีข้อความนี้อยู่แล้ว (ตอนเพิ่มจะใส่ไว้ในหมายเหตุด้วย เผื่อเจ้าของแก้หมายเหตุทิ้ง ป้ายยังอยู่) */
+function missBadge(j, cls){
+  var t=missText(j); if(!t) return "";
+  if((j.note||"").indexOf("ตกหล่นจาก")>=0) return "";
+  return '<div class="'+(cls||"jnote")+'">⏪ '+esc(t)+'</div>';
+}
+function missCalc(){
+  var real=($("msDate")||{}).value||"", t=today();
+  var r=find(DB.rate, ($("msRate")||{}).value||"");
+  var base=num(($("msBase")||{}).value, NaN);
+  var unit=r ? (r.unit||"เที่ยว") : "เที่ยว";
+  var truckId=($("msTruck")||{}).value||"";
+  var closed=!!real && ym(real)<ym(t);
+  var pct=closed?50:100;
+  var company=isCompanyTruck(truckId);
+  /* คิดเป็นสตางค์จำนวนเต็ม — 50% ของราคาต่อหน่วย ปัดครึ่งขึ้น (เหมือน round ของ Postgres กับเลขบวก) */
+  var baseSt=isNaN(base) ? NaN : Math.round(base*100);
+  var pay=(company||isNaN(baseSt)) ? 0 : Math.round(baseSt*pct/100)/100;
+  return {real:real, today:t, rate:r, base:base, unit:unit, closed:closed, pct:pct, company:company, pay:pay,
+          date: closed ? t : real, truck:truckId, emp:($("msEmp")||{}).value||"", type:($("msType")||{}).value||""};
+}
+function missProblem(c){
+  if(!isOwner(me)) return "เฉพาะเจ้าของเท่านั้น";
+  var e=c.emp ? find(DB.emp,c.emp) : null;
+  if(!e || !isDriver(e) || e.active===false) return "เลือกคนขับก่อน";
+  var tk=c.truck ? find(DB.truck,c.truck) : null;
+  if(!tk || tk.active===false) return "เลือกรถก่อน";
+  if(MISS_TYPES.indexOf(c.type)<0) return "เลือกประเภทงาน";
+  if(!c.rate || c.rate.type!==c.type) return "เลือกชื่องานจากสมุดราคา";
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(c.real) || shift(c.real,0)!==c.real) return "ใส่วันที่งานจริง";
+  if(c.real>c.today) return "วันที่งานจริงต้องไม่เกินวันนี้";
+  if(c.real<shift(c.today,-MISS_MAX_DAYS)) return "ย้อนหลังได้ไม่เกิน "+MISS_MAX_DAYS+" วัน";
+  if(isNaN(c.base) || c.base<0 || c.base>100000) return "ราคาปกติไม่ถูกต้อง";
+  if(Math.abs(c.base*100-Math.round(c.base*100))>1e-6) return "ราคาปกติทศนิยมได้ไม่เกิน 2 ตำแหน่ง";
+  if(c.unit==="คิว"){ var q=num(($("msQty")||{}).value,NaN);
+    if(!(q>0) || q>100000) return "ใส่จำนวนคิว";
+    if(Math.abs(q*1000-Math.round(q*1000))>1e-6 || !(Math.round(q*1000)>0)) return "จำนวนคิวทศนิยมได้ไม่เกิน 3 ตำแหน่ง และต้องมากกว่า 0"; }
+  var bill=(($("msBill")||{}).value||"").trim();
+  if(!bill) return "ใส่เลขบิล";
+  if(missDupBill(c, bill)) return "บิลนี้ของคนนี้ วันที่ "+fmtDate(c.real)+" มีในแอปแล้ว (ห้ามลงซ้ำ)";
+  if(!MISS.shots.length) return "แนบรูปบิลอย่างน้อย 1 รูป";
+  return "";
+}
+/* กันบันทึกบิลเดิมซ้ำ: งานตกหล่น/เพิ่มหลังบ้านของคนเดียวกัน วันที่จริงเดียวกัน เลขบิลเดียวกัน (ไม่สนช่องว่าง/ตัวพิมพ์) */
+function missBillKey(s){ return String(s||"").replace(/\s+/g,"").toLowerCase(); }
+function missRealOf(j){ return (j.src==="ตกหล่น"||j.src==="เพิ่มหลังบ้าน") ? String(j.srcRef||"").split("|")[0] : j.date; }
+function missDupBill(c, bill){
+  var k=missBillKey(bill);
+  return DB.job.some(function(j){
+    /* บิลเดียวกัน คนเดียวกัน วันจริงเดียวกัน — ทั้งงานที่เพิ่มหลังบ้านและงานปกติที่คนขับลงเลขบิลไว้ */
+    return k!=="" && j.emp===c.emp && missRealOf(j)===c.real && missBillKey(j.bill)===k;
+  });
+}
+function missPaint(){
+  var c=missCalc(), el=$("msSum"); if(!el) return;
+  var r=c.rate;
+  $("msQtyWrap").classList.toggle("hidden", c.unit!=="คิว");
+  var h="";
+  if(c.real){
+    var same=DB.job.filter(function(j){ return j.emp===c.emp && missRealOf(j)===c.real && r && (j.label||"").trim()===(r.label||"").trim(); }).length;
+    if(c.closed){
+      h+='<b>งวด '+esc(fmtMonth(ym(c.real)))+' ปิดยอดจ่ายแล้ว</b> → จ่าย 50% ของราคาปกติ · ลงในงวด <b>'+esc(fmtMonth(ym(c.today)))+'</b> (วันที่ '+fmtDate(c.today)+')';
+    }else{
+      h+='งวด '+esc(fmtMonth(ym(c.real)))+' ยังเปิดอยู่ → จ่ายเต็ม ลงวันที่จริง '+fmtDate(c.real);
+    }
+    if(r) h+='<br>ค่าเที่ยวงานนี้: <b>'+baht(c.pay)+'</b> บาท/'+esc(c.unit)+(c.closed?' (ปกติ '+baht(isNaN(c.base)?0:c.base)+')':'');
+    if(c.company) h+='<br><span style="color:var(--accent)">รถบริษัท — ไม่จ่ายค่าเที่ยว (0 บาท) ตามกติกาเดิม</span>';
+    if(same) h+='<br><span class="hint">วันที่ '+fmtDate(c.real)+' คนนี้มีงานชื่อนี้ในแอปแล้ว '+same+' ใบ — ตรวจว่าไม่ใช่ใบซ้ำ</span>';
+  }
+  var bad=missProblem(c);
+  if(bad) h+='<br><span style="color:var(--accent)">ยังขาด: '+esc(bad)+'</span>';
+  el.innerHTML=h||'<span class="hint">กรอกให้ครบแล้วระบบจะคำนวณให้</span>';
+  var b=$("msSave"); if(b) b.disabled=!!bad;
+}
+function missRateOpts(){
+  var ty=$("msType").value, cur=$("msRate").value;
+  var list=rateChoices(ty);
+  $("msRate").innerHTML='<option value="">— เลือกชื่องาน —</option>'+list.map(function(x){
+    return '<option value="'+esc(x.r.id)+'">'+esc(x.r.label)+' · '+baht(x.r.price)+'/'+esc(x.r.unit||"เที่ยว")+(x.n?' · ใช้ '+x.n+' ครั้ง':'')+'</option>';
+  }).join("");
+  if(cur && list.some(function(x){ return x.r.id===cur; })) $("msRate").value=cur;
+}
+function missShots(){ carousel($("msCar"), MISS.shots, "msCnt", function(){ missShots(); missPaint(); }); }
+function missReset(){ MISS={shots:[]}; var b=$("missBox"); if(b){ b.innerHTML=""; b.classList.add("hidden"); } }
+function missOpen(){
+  if(!isOwner(me)) return;
+  var box=$("missBox"); if(!box) return;
+  MISS={shots:[]};
+  var drivers=DB.emp.filter(function(e){ return isDriver(e) && e.active!==false; });
+  var trucks=DB.truck.filter(function(t){ return t.active!==false; });
+  box.innerHTML=
+    '<div class="sec-title" style="margin-top:0">+ เพิ่มงานตกหล่น</div>' +
+    '<p class="hint" style="margin:-4px 0 10px">งานที่คนขับทำจริงแต่ไม่ได้ลงแอป · งวดที่ปิดยอดจ่ายแล้ว = จ่าย 50% ลงในงวดนี้ (กฎเจ้าของ 3 ธ.ค. 69)</p>' +
+    '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px">' +
+      '<label class="f">คนขับ<select id="msEmp"><option value="">— เลือก —</option>'+drivers.map(function(e){ return '<option value="'+esc(e.id)+'">'+esc(e.name)+'</option>'; }).join("")+'</select></label>' +
+      '<label class="f">รถ<select id="msTruck"><option value="">— เลือก —</option>'+trucks.map(function(t){ return '<option value="'+esc(t.id)+'">'+esc(t.size?t.plate+" · "+t.size:t.plate)+'</option>'; }).join("")+'</select></label>' +
+      '<label class="f">ประเภท<select id="msType">'+MISS_TYPES.map(function(t){ return '<option value="'+esc(t)+'">'+esc(TYPE_LABEL[t])+'</option>'; }).join("")+'</select></label>' +
+      '<label class="f">วันที่งานจริง<input type="date" id="msDate" max="'+today()+'" min="'+shift(today(),-MISS_MAX_DAYS)+'"></label>' +
+      '<label class="f" style="grid-column:1/-1">ชื่องาน (จากสมุดราคา)<select id="msRate"></select></label>' +
+      '<label class="f">ราคาปกติ (บาท)<input type="number" id="msBase" min="0" step="0.01" inputmode="decimal"></label>' +
+      '<label class="f hidden" id="msQtyWrap">จำนวนคิว<input type="number" id="msQty" min="0" step="0.001" inputmode="decimal"></label>' +
+      '<label class="f">เลขบิล (บังคับ)<input type="text" id="msBill" maxlength="80" placeholder="เช่น 000611 / 000612"></label>' +
+      '<label class="f" style="grid-column:1/-1">หมายเหตุ (ไม่บังคับ)<input type="text" id="msNote" maxlength="150" placeholder="เช่น ท่าทรายมนตรี ชั่ง 15:12 · หน้างานเซ็นรับ"></label>' +
+    '</div>' +
+    '<div class="f" style="margin-top:10px">รูปบิล (อย่างน้อย 1 รูป · สูงสุด 3) <span class="hint" id="msCnt">0/3</span></div>' +
+    '<div class="row" style="gap:8px; margin:6px 0">' +
+      '<label class="btn sm ghost" style="cursor:pointer">📷 ถ่ายรูป<input type="file" accept="image/*" capture="environment" multiple id="msCam" class="hidden"></label>' +
+      '<label class="btn sm ghost" style="cursor:pointer">🖼️ เลือกจากคลังรูป<input type="file" accept="image/*" multiple id="msFile" class="hidden"></label>' +
+    '</div>' +
+    '<div id="msCar"></div>' +
+    '<div class="card pad" id="msSum" style="margin-top:10px"></div>' +
+    '<div class="row" style="margin-top:12px; gap:8px">' +
+      '<button class="btn primary" id="msSave" disabled>บันทึกงานตกหล่น</button>' +
+      '<button class="btn ghost" id="msCancel">ยกเลิก</button>' +
+    '</div>';
+  box.classList.remove("hidden");
+  $("msEmp").onchange=function(){
+    var tk=DB.truck.filter(function(t){ return t.active!==false && t.driver===$("msEmp").value; })[0];
+    $("msTruck").value = tk ? tk.id : "";   /* เปลี่ยนคนขับ = เลือกรถประจำของคนใหม่ (ไม่มีรถประจำ = ให้เลือกเอง) */
+    missPaint();
+  };
+  $("msType").onchange=function(){ missRateOpts(); $("msBase").value=""; missPaint(); };
+  $("msRate").onchange=function(){ var r=find(DB.rate,$("msRate").value); $("msBase").value=r?r.price:""; missPaint(); };
+  ["msTruck","msDate","msBase","msQty","msBill","msNote"].forEach(function(k){ $(k).oninput=missPaint; $(k).onchange=missPaint; });
+  $("msCam").onchange=function(e){ addShots(e.target.files, MISS.shots, function(){ missShots(); missPaint(); }); e.target.value=""; };
+  $("msFile").onchange=function(e){ addShots(e.target.files, MISS.shots, function(){ missShots(); missPaint(); }); e.target.value=""; };
+  $("msCancel").onclick=missReset;
+  armBtn($("msSave"), "กดอีกครั้งเพื่อบันทึก", missSave);
+  missRateOpts(); missShots(); missPaint();
+}
+function missSave(){
+  if(busyGuard()) return;
+  var c=missCalc(), bad=missProblem(c);
+  if(bad){ toast(bad); missPaint(); return; }
+  var r=c.rate, bill=$("msBill").value.trim(), extra=$("msNote").value.trim();
+  var qty=c.unit==="คิว" ? Math.round(num($("msQty").value,0)*1000)/1000 : null;
+  var head = c.closed
+    ? "ตกหล่นจาก "+fmtDate(c.real)+" · จ่าย 50% (ปกติ "+baht(c.base)+(c.unit!=="เที่ยว"?"/"+c.unit:"")+")"
+    : "เพิ่มหลังบ้าน (คนขับไม่ได้ลงแอป)";
+  var job={
+    id:uid("j"), date:c.date, emp:c.emp, truck:c.truck, type:c.type, label:r.label,
+    mat:r.mat||"", bill:bill, dest:r.dest||"",
+    price:c.pay, priced:true,
+    payMode:(c.unit==="คิว"?"คิว":(c.unit==="วัน"?"วัน":"เที่ยว")), qty:qty, days:1,
+    start:null, end:null, km:0, nights:0, nightRate:null,
+    shots:[], shotsEnd:MISS.shots.slice(), _ps:[], _pe:[],
+    note:head+" · บิล "+bill+(extra?" · "+extra:""),
+    status:"done", at:Date.now(),
+    src:(c.closed?"ตกหล่น":"เพิ่มหลังบ้าน"),
+    srcRef:c.real+"|"+c.base+"|"+c.pct+"|"+Math.random().toString(36).slice(2,10)
+  };
+  DB.job.push(job);
+  save();
+  missReset();
+  toast((c.closed ? ("เพิ่มงานตกหล่นแล้ว · จ่าย "+baht(c.pay)+" บาท/"+c.unit+(qty?" × "+qty+" = "+baht(Math.round(c.pay*qty*100)/100)+" บาท":"")+" ในงวด "+fmtMonth(ym(c.today))) : "เพิ่มงานแล้ว (จ่ายเต็ม ลงวันที่จริง)") +
+        " — กำลังส่งขึ้นคลาวด์ ถ้าไม่สำเร็จจะมีข้อความแจ้ง", 4500);
+  render();
+}
+function missInit(){
+  var w=$("missWrap"); if(!w) return;
+  w.classList.toggle("hidden", !isOwner(me));
+  var b=$("missOpenBtn"); if(b) b.onclick=missOpen;
 }
 function renderRates(){
   fillSelect($("rType"), TYPES, function(t){return t;}, function(t){return TYPE_LABEL[t];}, true);
@@ -6667,7 +6864,7 @@ function slipSheet(e, m){
     var h='<tr><td class="c num">'+fmtDate(j.date).slice(0,5)+'</td>' +
       '<td class="num">'+esc(truck(j.truck).plate)+'</td>' +
       '<td>'+esc(jobTitle(j)) +
-        (j.note?'<div class="sh-note">หมายเหตุ: '+esc(j.note)+'</div>':'')+'</td>' +
+        missBadge(j,"sh-note")+(j.note?'<div class="sh-note">หมายเหตุ: '+esc(j.note)+'</div>':'')+'</td>' +
       '<td class="c num">'+(j.nights?j.nights:"–")+'</td>' +
       '<td class="r num">'+baht(payBase(j)+nightPay(j))+'</td><!--D--></tr>';
     /* ค่าแวะแบบเหมาต่องาน (ตั้งแต่ ก.ย. 2569) → รวมเป็นบรรทัดเดียว ไม่แตกยอดรายจุด
